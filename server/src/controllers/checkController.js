@@ -62,16 +62,22 @@ export async function updateCheck(req, res) {
     throw badRequest("API check configuration is invalid.", errors);
   }
   if (values.url !== undefined) {
+    values.url = values.url.trim();
     validateTargetUrl(values.url);
   }
 
-  const check = await ApiCheck.findByIdAndUpdate(req.params.id, values, {
-    new: true,
-    runValidators: true,
-  });
+  const check = await ApiCheck.findById(req.params.id);
   if (!check) {
     throw notFound();
   }
+
+  if (values.url !== undefined && values.url !== check.url) {
+    check.baseline = undefined;
+    check.results = [];
+  }
+
+  check.set(values);
+  await check.save();
   res.json({ success: true, data: check });
 }
 
@@ -106,8 +112,13 @@ export async function saveBaseline(req, res) {
   }
 
   const latestResult = check.results[check.results.length - 1];
-  if (!latestResult || !latestResult.responseReceived) {
-    throw badRequest("Run this API check successfully before saving a baseline.");
+  if (!latestResult) {
+    throw badRequest("Run this API check before saving a baseline.");
+  }
+  if (latestResult.passed !== true || latestResult.responseReceived !== true) {
+    throw badRequest(
+      "The latest test must pass and include a response before saving a baseline.",
+    );
   }
 
   check.baseline = {

@@ -12,17 +12,22 @@ const requiredFieldSchema = new mongoose.Schema(
   { _id: false },
 );
 
+const baselineSchema = new mongoose.Schema(
+  {
+    status: Number,
+    responseBody: mongoose.Schema.Types.Mixed,
+    savedAt: Date,
+  },
+  { _id: false },
+);
+
 const apiCheckSchema = new mongoose.Schema(
   {
     name: { type: String, required: true, trim: true, maxlength: 100 },
     url: { type: String, required: true, trim: true },
     expectedStatus: { type: Number, default: 200, min: 100, max: 599 },
     requiredFields: { type: [requiredFieldSchema], default: [] },
-    baseline: {
-      status: Number,
-      responseBody: mongoose.Schema.Types.Mixed,
-      savedAt: Date,
-    },
+    baseline: { type: baselineSchema, default: undefined },
     results: {
       type: [
         new mongoose.Schema(

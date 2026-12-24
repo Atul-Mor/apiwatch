@@ -6,6 +6,7 @@ import { compareResponses } from "./responseComparator.js";
 import { explainError } from "../utils/errorExplainer.js";
 
 const REQUEST_TIMEOUT_MS = 10000;
+const DNS_LOOKUP_TIMEOUT_MS = 5000;
 const MAX_RESPONSE_BYTES = 1024 * 1024;
 const blockedHostSuffixes = [
   ".localhost",
@@ -15,15 +16,24 @@ const blockedHostSuffixes = [
   ".home",
   ".corp",
   ".intranet",
+  ".home.arpa",
+  ".test",
+  ".invalid",
+  ".example",
+  ".onion",
+  ".arpa",
 ];
 
 function normalizeHostname(hostname) {
   return hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
 }
 
-function unsafeUrlError(message) {
+function unsafeUrlError(message, code) {
   const error = new Error(message);
   error.statusCode = 400;
+  if (code) {
+    error.code = code;
+  }
   return error;
 }
 
@@ -34,6 +44,12 @@ function ipv4ToNumber(address) {
 function ipv4InRange(address, base, bits) {
   const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0;
   return (ipv4ToNumber(address) & mask) === (ipv4ToNumber(base) & mask);
+}
+
+function ipv4FromNumber(value) {
+  return [24n, 16n, 8n, 0n]
+    .map((shift) => Number((value >> shift) & 255n))
+    .join(".");
 }
 
 function parseIpv6(address) {
@@ -69,6 +85,13 @@ function parseIpv6(address) {
   return groups.reduce((value, part) => (value << 16n) | BigInt(`0x${part}`), 0n);
 }
 
+function ipv6Range(start, prefixLength) {
+  return {
+    start,
+    end: start + (1n << BigInt(128 - prefixLength)),
+  };
+}
+
 export function isPublicAddress(address) {
   const family = net.isIP(address);
   if (family === 4) {
@@ -82,17 +105,20 @@ export function isPublicAddress(address) {
       ["192.0.0.0", 24],
       ["192.0.2.0", 24],
       ["192.88.99.0", 24],
+      ["192.31.196.0", 24],
+      ["192.52.193.0", 24],
       ["192.168.0.0", 16],
       ["198.18.0.0", 15],
       ["198.51.100.0", 24],
       ["203.0.113.0", 24],
+      ["192.175.48.0", 24],
       ["224.0.0.0", 4],
       ["240.0.0.0", 4],
     ];
     return !blockedRanges.some(([base, bits]) => ipv4InRange(address, base, bits));
   }
 
-  if (family !== 6 || address.includes("%") || address.toLowerCase().startsWith("::ffff:")) {
+  if (family !== 6 || address.includes("%")) {
     return false;
   }
 
@@ -101,19 +127,25 @@ export function isPublicAddress(address) {
     return false;
   }
 
+  const mappedIpv4Prefix = 0xffffn;
+  if ((value >> 32n) === mappedIpv4Prefix) {
+    return isPublicAddress(ipv4FromNumber(value & 0xffffffffn));
+  }
+
   const globalUnicastStart = 0x20000000000000000000000000000000n;
   const globalUnicastEnd = 0x40000000000000000000000000000000n;
   const blockedRanges = [
-    [0x20010000000000000000000000000000n, 0x20010000000000000000000000000000n + (1n << 96n)],
-    [0x20010db8000000000000000000000000n, 0x20010dc0000000000000000000000000n],
-    [0x20020000000000000000000000000000n, 0x20030000000000000000000000000000n],
-    [0x3fff0000000000000000000000000000n, 0x40000000000000000000000000000000n],
+    ipv6Range(0x20010000000000000000000000000000n, 23),
+    ipv6Range(0x20010db8000000000000000000000000n, 32),
+    ipv6Range(0x20020000000000000000000000000000n, 16),
+    ipv6Range(0x3ffe0000000000000000000000000000n, 16),
+    ipv6Range(0x3fff0000000000000000000000000000n, 20),
   ];
 
   return (
     value >= globalUnicastStart &&
     value < globalUnicastEnd &&
-    !blockedRanges.some(([start, end]) => value >= start && value < end)
+    !blockedRanges.some(({ start, end }) => value >= start && value < end)
   );
 }
 
@@ -159,9 +191,27 @@ export async function assertSafeUrl(value, lookup = dns.promises.lookup) {
 
   let addresses;
   try {
-    addresses = await lookup(hostname, { all: true, verbatim: true });
+    let timer;
+    // dns.lookup uses the OS resolver and cannot be cancelled; this bounds waiting, not the lookup itself.
+    const lookupPromise = lookup(hostname, { all: true, verbatim: true });
+    const timeoutPromise = new Promise((resolve, reject) => {
+      timer = setTimeout(() => {
+        const error = new Error(`DNS lookup for "${hostname}" timed out.`);
+        error.code = "ETIMEDOUT";
+        reject(error);
+      }, DNS_LOOKUP_TIMEOUT_MS);
+    });
+
+    try {
+      addresses = await Promise.race([lookupPromise, timeoutPromise]);
+    } finally {
+      clearTimeout(timer);
+    }
   } catch (error) {
-    throw unsafeUrlError(`Could not resolve API hostname "${hostname}": ${error.message}`);
+    throw unsafeUrlError(
+      `Could not resolve API hostname "${hostname}": ${error.message}`,
+      error.code,
+    );
   }
 
   if (!addresses.length || addresses.some(({ address }) => !isPublicAddress(address))) {
@@ -186,22 +236,22 @@ export async function runApiCheck(check) {
     comparison: { matches: null, changes: [] },
   };
 
-  const target = await assertSafeUrl(check.url);
-  const expectedHostname = normalizeHostname(target.url.hostname);
-  const pinnedLookup = (hostname, options, callback) => {
-    if (normalizeHostname(hostname) !== expectedHostname) {
-      callback(new Error("Request attempted to resolve an unexpected hostname."));
-      return;
-    }
-    const answer = { address: target.address, family: target.family };
-    if (options && options.all) {
-      callback(null, [answer]);
-    } else {
-      callback(null, answer.address, answer.family);
-    }
-  };
-
   try {
+    const target = await assertSafeUrl(check.url);
+    const expectedHostname = normalizeHostname(target.url.hostname);
+    const pinnedLookup = (hostname, options, callback) => {
+      if (normalizeHostname(hostname) !== expectedHostname) {
+        callback(new Error("Request attempted to resolve an unexpected hostname."));
+        return;
+      }
+      const answer = { address: target.address, family: target.family };
+      if (options && options.all) {
+        callback(null, [answer]);
+      } else {
+        callback(null, answer.address, answer.family);
+      }
+    };
+
     const response = await axios.get(check.url, {
       timeout: REQUEST_TIMEOUT_MS,
       maxContentLength: MAX_RESPONSE_BYTES,
@@ -223,15 +273,11 @@ export async function runApiCheck(check) {
     );
     result.errors = validation.errors;
     result.passed = validation.valid;
-    if (check.baseline) {
-      result.comparison = compareResponses(check.baseline, {
-        status: response.status,
-        responseBody: response.data,
-      });
-      if (!result.comparison.matches) {
-        result.errors.push("The latest response differs from the saved baseline.");
-        result.passed = false;
-      }
+    if (check.baseline?.savedAt) {
+      result.comparison = compareResponses(
+        check.baseline.responseBody,
+        response.data,
+      );
     }
     if (!result.passed) {
       result.explanation = explainError({

@@ -30,18 +30,9 @@ function compareValues(baseline, latest, path, changes) {
   changes.push({ path, baseline, latest });
 }
 
-export function compareResponses(baseline, latest) {
+export function compareResponses(baselineBody, latestBody) {
   const changes = [];
-
-  if (baseline.status !== latest.status) {
-    changes.push({
-      path: "$status",
-      baseline: baseline.status,
-      latest: latest.status,
-    });
-  }
-
-  compareValues(baseline.responseBody, latest.responseBody, "$", changes);
+  compareValues(baselineBody, latestBody, "$", changes);
 
   return { matches: changes.length === 0, changes };
 }
