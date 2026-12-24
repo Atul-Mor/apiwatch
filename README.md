@@ -176,3 +176,11 @@ apiwatch/
 │
 ├── .gitignore
 └── README.md
+
+
+## Live Demo
+
+- **Frontend:** [APIWatch Live](https://apiwatch-frontend-beta.vercel.app/)
+- **Backend:** [Render API](https://https://apiwatch-backend-rtpm.onrender.com/)
+- **Health Check:** [Backend Health](https://https://apiwatch-backend-rtpm.onrender.com/api/health)
+- **GitHub Repository:** [APIWatch](https://github.com/Atul-Mor/apiwatch)
