@@ -94,6 +94,23 @@ The application uses React for the frontend, Express and Node.js for the backend
 | Configuration | dotenv |
 | Testing | Node.js built-in test runner (`node:test`) |
 
+## Screenshots
+
+### Dashboard
+![APIWatch Dashboard](docs/screenshots/dashboard.png)
+
+### Add New API
+![Add New API](docs/screenshots/addNewAPI.png)
+
+### API Tester
+![API Tester](docs/screenshots/apitester.png)
+
+### API Details
+![API Details](docs/screenshots/apidetails.png)
+
+### Response Comparison
+![Response Comparison](docs/screenshots/comparison.png)
+
 ## Architecture
 
 APIWatch follows a modular client-server architecture.
